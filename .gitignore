@@ -1,0 +1,6 @@
+target/
+*.rejected
+*.log
+*.key
+*.pem
+.env
