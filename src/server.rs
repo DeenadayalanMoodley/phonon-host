@@ -20,7 +20,7 @@ pub const TAG_DONE: u8 = 3;
 pub const TAG_ERROR: u8 = 4;
 /// The sample rate of the audio that follows, as decimal text; without it the audio is 24 000 Hz.
 pub const TAG_FORMAT: u8 = 7;
-/// One setting or capability of the engine (payload: `scanmaster_core::engine_options` line), after `OPTIONS`.
+/// One setting or capability of the engine (payload: `crate::engine_options` line), after `OPTIONS`.
 pub const TAG_OPTION: u8 = 8;
 
 /// One voice an engine offers.
@@ -44,7 +44,7 @@ pub trait Engine {
         self.speak(voice, rate_percent, text)
     }
     /// What the user can set, and what the program can do (`OPTIONS`); none by default.
-    fn options(&mut self) -> Vec<scanmaster_core::engine_options::EngineOption> {
+    fn options(&mut self) -> Vec<crate::engine_options::EngineOption> {
         Vec::new()
     }
     /// Sets an option (`SET`); it applies from the next `SPEAK`.

@@ -1,0 +1,27 @@
+[package]
+name = "phonon-host"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Phonon engine program for ScanMaster (named-pipe protocol 1)"
+
+[lib]
+name = "phonon_host"
+path = "src/lib.rs"
+
+[[bin]]
+name = "phonon-host"
+path = "src/main.rs"
+
+[dependencies]
+libloading = "0.8.9"
+serde_json = "1"
+sha2 = "0.10.9"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Pipes", "Win32_System_IO", "Win32_System_Threading"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

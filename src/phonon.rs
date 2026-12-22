@@ -13,7 +13,7 @@
 
 use crate::server::{Args, Engine, VoiceInfo};
 use libloading::os::windows::{Library, LOAD_WITH_ALTERED_SEARCH_PATH};
-use scanmaster_core::engine_options::{EngineOption, NATIVE_PITCH};
+use crate::engine_options::{EngineOption, NATIVE_PITCH};
 use crate::phonon_logic::{self as phonon, PauseLength, Voice};
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::{Path, PathBuf};
@@ -364,7 +364,7 @@ impl Engine for Phonon {
         let click = phonon::starts_with_decoder_click(&raw);
         let speed = phonon::speed_for_slider(phonon::slider_for_protocol_rate(rate_percent), self.settings.boost);
         let semitones = phonon::semitones_for_slider(phonon::slider_for_pitch(pitch));
-        let mut pcm = scanmaster_core::pitch::speed_and_pitch(&raw, phonon::SAMPLE_RATE, speed, semitones);
+        let mut pcm = crate::pitch::speed_and_pitch(&raw, phonon::SAMPLE_RATE, speed, semitones);
         if click {
             phonon::quiet_decoder_click(&mut pcm);
         }

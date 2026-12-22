@@ -365,7 +365,7 @@ pub fn import_pack_file(engine_dir: &Path, file: &Path, mut progress: impl FnMut
         return Err(format!("{} is not one of the Phonon language packs (phonon-ar.zip, phonon-it.zip, ...).", file.display()));
     }
     progress("checking the file");
-    let digest = scanmaster_core::download_verify::sha256_hex_file(file)?;
+    let digest = crate::hash::sha256_hex_file(file)?;
     let Some(entry) = by_size.into_iter().find(|p| p.2.eq_ignore_ascii_case(&digest)) else {
         return Err(format!("{} is not the language pack Phonon publishes (its checksum does not match).", file.display()));
     };
