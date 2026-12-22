@@ -117,6 +117,16 @@ pub const CATALOGUE: [(&str, &[&str]); 8] = [
 /// The voice the add-on starts with.
 pub const DEFAULT_VOICE: &str = "Freya";
 
+/// The voice asked for, or (flag true) the one used instead when it is gone: the default voice, else the first one.
+/// As in the Phonon SAPI voice, a removed voice or one whose language pack was taken away is replaced, not an error.
+pub fn pick_voice(voices: Vec<Voice>, id: &str) -> Option<(Voice, bool)> {
+    if let Some(i) = voices.iter().position(|v| v.id == id) {
+        return voices.into_iter().nth(i).map(|v| (v, false));
+    }
+    let i = voices.iter().position(|v| v.id == DEFAULT_VOICE).or(if voices.is_empty() { None } else { Some(0) })?;
+    voices.into_iter().nth(i).map(|v| (v, true))
+}
+
 /// A voice the engine offers: a catalogue voice (id = its name) or an imported one (with the file to load).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Voice {
@@ -612,6 +622,18 @@ pub fn sync_import_folder(engine_dir: &Path) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_missing_voice_is_replaced_by_the_default_one() {
+        let v = |id: &str| Voice { id: id.into(), name: id.into(), locale: "en-GB".into(), imported: None, pack: None };
+        let (voice, replaced) = pick_voice(vec![v("Maeve"), v(DEFAULT_VOICE)], "Gone").unwrap();
+        assert!(replaced && voice.id == DEFAULT_VOICE);
+        let (voice, replaced) = pick_voice(vec![v("Maeve"), v(DEFAULT_VOICE)], "Maeve").unwrap();
+        assert!(!replaced && voice.id == "Maeve");
+        let (voice, replaced) = pick_voice(vec![v("Maeve")], "Gone").unwrap();
+        assert!(replaced && voice.id == "Maeve");
+        assert!(pick_voice(vec![], "x").is_none());
+    }
+
     use super::*;
 
     #[test]

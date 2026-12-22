@@ -6,3 +6,6 @@ pub mod phonon;
 pub mod phonon_logic;
 pub mod pitch;
 pub mod server;
+pub mod smooth;
+pub mod spelling;
+pub mod spelling_data;

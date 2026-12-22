@@ -15,6 +15,7 @@ use crate::server::{Args, Engine, VoiceInfo};
 use libloading::os::windows::{Library, LOAD_WITH_ALTERED_SEARCH_PATH};
 use crate::engine_options::{EngineOption, NATIVE_PITCH};
 use crate::phonon_logic::{self as phonon, PauseLength, Voice};
+use crate::{smooth, spelling};
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::{Path, PathBuf};
 
@@ -121,6 +122,10 @@ fn hex_to_bytes(hex: &str) -> Option<[u8; ADAPTER_ID_BYTES]> {
 struct Settings {
     volume_boost: bool,
     treble: f64,
+    /// Trim the quiet end of single short words (see `smooth`).
+    smooth_say_all: bool,
+    /// Say a request that is one character as that character's name (see `spelling`).
+    name_characters: bool,
     gpu: bool,
     adapter: String,
     boost: bool,
@@ -130,7 +135,7 @@ struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { volume_boost: false, treble: 0.0, gpu: true, adapter: String::new(), boost: false, pause: PauseLength::Default, temperature: 0.3 }
+        Settings { volume_boost: false, treble: 0.0, smooth_say_all: false, name_characters: true, gpu: true, adapter: String::new(), boost: false, pause: PauseLength::Default, temperature: 0.3 }
     }
 }
 
@@ -343,7 +348,16 @@ impl Engine for Phonon {
     }
 
     fn speak_pitched(&mut self, voice: &str, rate_percent: i32, pitch: i32, text: &str) -> Result<(Vec<f32>, u32), String> {
-        let voice = self.all_voices().into_iter().find(|v| v.id == voice).ok_or_else(|| format!("{voice} is not one of the Phonon voices."))?;
+        let (voice, replaced) = phonon::pick_voice(self.all_voices(), voice).ok_or_else(|| format!("{voice} is not one of the Phonon voices, and there is no voice to use instead."))?;
+        if replaced {
+            eprintln!("[phonon] the voice asked for is not there (removed, or its language pack is not installed); using {}", voice.name);
+        }
+        let language_code = phonon::language_of(&voice.locale);
+        let american = voice.locale.eq_ignore_ascii_case("en-US");
+        // A request that is one character is named (letters, digits, Arabic look-alikes); "Ctrl" is read "Control".
+        let said = if self.settings.name_characters { spelling::spelling_prompt(text, language_code, american) } else { text.to_string() };
+        let said = spelling::expand_control(&said, language_code);
+        let text = said.as_str();
         let pieces = phonon::chunks(text, phonon::MAX_INPUT);
         if pieces.is_empty() {
             return Ok((Vec::new(), phonon::SAMPLE_RATE));
@@ -374,6 +388,9 @@ impl Engine for Phonon {
         if self.settings.volume_boost {
             phonon::boost_volume(&mut pcm);
         }
+        if self.settings.smooth_say_all && smooth::is_short_word(text) {
+            smooth::trim_quiet_tail(&mut pcm, 100);
+        }
         Ok((pcm, phonon::SAMPLE_RATE))
     }
 
@@ -384,6 +401,8 @@ impl Engine for Phonon {
             EngineOption::check("rate_boost", "Rate &boost (the middle rate is twice as fast, the fastest four times)", false),
             EngineOption::choice("treble", "&Treble gain (every voice; the add-on keeps it per voice)", &[("0", "0 dB"), ("3", "+3 dB"), ("6", "+6 dB")], "0"),
             EngineOption::check("volume_boost", "&Volume boost (louder, without clipping)", false),
+            EngineOption::check("smooth_say_all", "&Smooth Say All (shorten the gap after a single spoken word)", false),
+            EngineOption::check("name_characters", "&Name single characters (a letter or digit alone is said as its name)", true),
             EngineOption::choice("pause_length", "Pa&use length", &[("shorter", "Shorter"), ("default", "Default"), ("longer", "Longer")], "default"),
             EngineOption::choice("voice_variation", "Voice variatio&n", &[("less", "Less"), ("default", "Default"), ("more", "More")], "default"),
             EngineOption::check("gpu", "Use the &graphics card (Vulkan) when there is one", true),
@@ -405,6 +424,8 @@ impl Engine for Phonon {
         match id {
             "rate_boost" => self.settings.boost = flag(value)?,
             "volume_boost" => self.settings.volume_boost = flag(value)?,
+            "smooth_say_all" => self.settings.smooth_say_all = flag(value)?,
+            "name_characters" => self.settings.name_characters = flag(value)?,
             "treble" => self.settings.treble = match value {
                 "0" => 0.0,
                 "3" => 3.0,
@@ -499,7 +520,58 @@ mod tests {
             run(&mut engine, "Freya", 50, 0, "One. Two. Three, and then four.");
         }
         assert!(engine.set_option("pause_length", "huge").is_err());
-        assert!(engine.speak("nobody", 50, "x").is_err());
+        // A voice that is gone is replaced by the default one, not an error.
+        let (gone, _) = engine.speak("nobody", 50, "Hello there.").expect("falls back to the default voice");
+        assert!(gone.iter().any(|s| s.abs() > 0.03));
+        // The new behaviours, as audio (WAV files in PHONON_OUT when it is set, to listen to).
+        let out = std::env::var_os("PHONON_OUT").map(PathBuf::from);
+        let save = |name: &str, pcm: &[f32]| {
+            if let Some(dir) = &out {
+                let _ = std::fs::create_dir_all(dir);
+                let mut wav = Vec::new();
+                let data: Vec<u8> = pcm.iter().flat_map(|s| ((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes()).collect();
+                wav.extend(b"RIFF");
+                wav.extend((36 + data.len() as u32).to_le_bytes());
+                wav.extend(b"WAVEfmt ");
+                wav.extend(16u32.to_le_bytes());
+                wav.extend(1u16.to_le_bytes());
+                wav.extend(1u16.to_le_bytes());
+                wav.extend(phonon::SAMPLE_RATE.to_le_bytes());
+                wav.extend((phonon::SAMPLE_RATE * 2).to_le_bytes());
+                wav.extend(2u16.to_le_bytes());
+                wav.extend(16u16.to_le_bytes());
+                wav.extend(b"data");
+                wav.extend((data.len() as u32).to_le_bytes());
+                wav.extend(data);
+                std::fs::write(dir.join(format!("{name}.wav")), wav).unwrap();
+            }
+        };
+        engine.set_option("pause_length", "default").unwrap();
+        engine.set_option("voice_variation", "default").unwrap();
+        engine.set_option("gpu", "1").unwrap();
+        let (named, _) = engine.speak_pitched("Freya", 50, 0, "G").unwrap();
+        engine.set_option("name_characters", "0").unwrap();
+        let (literal, _) = engine.speak_pitched("Freya", 50, 0, "G").unwrap();
+        engine.set_option("name_characters", "1").unwrap();
+        save("char-g-named-jee", &named);
+        save("char-g-literal", &literal);
+        println!("G named: {:.2} s, literal: {:.2} s", named.len() as f32 / 24000.0, literal.len() as f32 / 24000.0);
+        assert!(named.iter().any(|s| s.abs() > 0.03) && literal.iter().any(|s| s.abs() > 0.03));
+        assert_ne!(named.len(), literal.len(), "the character is named, not spoken as written");
+        let (ctrl, _) = engine.speak_pitched("Freya", 50, 0, "Press Ctrl.").unwrap();
+        save("ctrl-read-control", &ctrl);
+        let (plain, _) = engine.speak_pitched("Freya", 50, 0, "hello").unwrap();
+        engine.set_option("smooth_say_all", "1").unwrap();
+        let (smooth, _) = engine.speak_pitched("Freya", 50, 0, "hello").unwrap();
+        engine.set_option("smooth_say_all", "0").unwrap();
+        save("word-hello-plain", &plain);
+        save("word-hello-smooth", &smooth);
+        println!("hello plain {:.3} s, smooth {:.3} s", plain.len() as f32 / 24000.0, smooth.len() as f32 / 24000.0);
+        assert!(smooth.len() <= plain.len() + 4800, "smooth: {} plain: {}", smooth.len(), plain.len());
+        engine.set_option("treble", "6").unwrap();
+        let (bright, _) = engine.speak_pitched("Freya", 50, 0, "The quick brown fox jumps.").unwrap();
+        save("treble-6", &bright);
+        engine.set_option("treble", "0").unwrap();
         for option in Engine::options(&mut engine) {
             println!("option {}", option.to_line());
         }
