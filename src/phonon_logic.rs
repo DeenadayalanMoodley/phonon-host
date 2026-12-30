@@ -422,6 +422,23 @@ pub fn install_pack(engine_dir: &Path, file: &Path, code: &str, sha256: &str, mu
     std::fs::rename(&stage, &target).map_err(|e| format!("cannot install the language pack: {e}"))
 }
 
+/// Written into a pack folder that was unpacked from a file in `language-packs`.
+pub const FROM_FILE_MARKER: &str = ".from-language-packs";
+
+/// A pack unpacked from a file in `language-packs` whose file is gone was removed (ScanMaster's Plugin Manager removes
+/// the file): its folder goes too. A pack that came from NVDA's folder or was imported by hand has no such mark and
+/// is never touched.
+pub fn forget_removed_packs(engine_dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(engine_dir.join("languages")) else { return };
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        let Some(code) = dir.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
+        if PACK_FILES.iter().any(|p| p.0 == code) && dir.join(FROM_FILE_MARKER).is_file() && !engine_dir.join("language-packs").join(format!("phonon-{code}.zip")).exists() {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
+
 /// Whether `<engine_dir>/languages/<code>` is the published pack (its marker carries the published SHA-256).
 fn pack_installed(engine_dir: &Path, code: &str, sha: &str) -> bool {
     std::fs::read(engine_dir.join("languages").join(code).join(PACK_MARKER)).is_ok_and(|m| m == sha.as_bytes())
@@ -467,6 +484,7 @@ pub fn copy_nvda_packs(engine_dir: &Path, nvda_packs: &Path) -> Vec<&'static str
 /// downloaded in NVDA are copied, and published pack files (`phonon-<code>.zip`) put in `<engine_dir>/language-packs`
 /// are verified and unpacked. Returns the codes installed.
 pub fn sync_packs(engine_dir: &Path) -> Vec<&'static str> {
+    forget_removed_packs(engine_dir);
     let mut done = nvda_packs_dir().map_or_else(Vec::new, |d| copy_nvda_packs(engine_dir, &d));
     let Ok(entries) = std::fs::read_dir(engine_dir.join("language-packs")) else { return done };
     for entry in entries.flatten() {
@@ -478,6 +496,8 @@ pub fn sync_packs(engine_dir: &Path) -> Vec<&'static str> {
             continue;
         }
         if import_pack_file(engine_dir, &path, |_| {}).is_ok_and(|c| c == code) {
+            // Remember where it came from, so that removing the file (ScanMaster's Plugin Manager does that) removes it.
+            let _ = std::fs::write(engine_dir.join("languages").join(code).join(FROM_FILE_MARKER), b"");
             done.push(code);
         }
     }
@@ -790,6 +810,27 @@ mod tests {
         let mut loud: Vec<f32> = (0..2000).map(|i| if i % 2 == 0 { 1.0 } else { -1.0 }).collect();
         treble_gain(&mut loud, 6.0);
         assert!(loud.iter().all(|s| s.abs() <= 32000.0 / 32767.0 + 1e-3));
+    }
+
+    #[test]
+    fn a_pack_unpacked_from_a_removed_file_goes_but_other_packs_stay() {
+        let dir = std::env::temp_dir().join(format!("sm-phonon-forget-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for code in ["it", "sv", "fi", "xx"] {
+            std::fs::create_dir_all(dir.join("languages").join(code)).unwrap();
+            std::fs::write(dir.join("languages").join(code).join("model.safetensors"), b"x").unwrap();
+        }
+        std::fs::create_dir_all(dir.join("language-packs")).unwrap();
+        // it: from a file that is gone; sv: from a file that is still there; fi: copied from NVDA or imported (no mark);
+        // xx: not a pack code at all.
+        for code in ["it", "sv", "xx"] {
+            std::fs::write(dir.join("languages").join(code).join(FROM_FILE_MARKER), b"").unwrap();
+        }
+        std::fs::write(dir.join("language-packs").join("phonon-sv.zip"), b"x").unwrap();
+        forget_removed_packs(&dir);
+        assert!(!dir.join("languages/it").exists(), "removed with its file");
+        assert!(dir.join("languages/sv").exists() && dir.join("languages/fi").exists() && dir.join("languages/xx").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
